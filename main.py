@@ -61,13 +61,21 @@ async def receive(request: Request, bt: BackgroundTasks):
 
 @app.post("/test")
 async def test_comment(request: Request):
-    body = await request.json()
-    text = body.get("text", "")
+    body   = await request.json()
+    text   = body.get("text", "")
     author = body.get("author", "tester")
     score, reasons = await analyze_comment(text)
     action = "ELIMINADO" if score >= THRESHOLD else "APROBADO"
     return {"text": text, "score": score, "reasons": reasons,
             "action": action, "threshold": THRESHOLD}
+
+@app.post("/test_reply")
+async def test_reply(request: Request):
+    from replier import generate_reply
+    body  = await request.json()
+    text  = body.get("text", "")
+    reply = await generate_reply(text)
+    return {"comentario_negativo": text, "respuesta_generada": reply}
 
 @app.get("/reports")
 async def reports(limit: int = 50):
@@ -76,11 +84,15 @@ async def reports(limit: int = 50):
 @app.get("/debug")
 async def debug():
     from analyzer import get_key
-    key = get_key()
+    from replier import get_accounts
+    key      = get_key()
+    accounts = get_accounts()
     return {
-        "key_loaded": bool(key),
+        "openai_key_loaded": bool(key),
         "key_preview": key[:12] + "..." if key else "VACÍA",
-        "threshold": THRESHOLD
+        "threshold": THRESHOLD,
+        "cuentas_configuradas": len(accounts),
+        "cuentas": [a["username"] for a in accounts]
     }
 
 @app.get("/health")
@@ -88,9 +100,15 @@ async def health():
     return {"status": "online", "threshold": THRESHOLD}
 
 async def process(comment_id, text, author):
+    from replier import reply_to_comment
     score, reasons = await analyze_comment(text)
     log.info(f"@{author} | score={score} | {text[:50]}")
     if score >= THRESHOLD:
+        reply_result = await reply_to_comment(comment_id, text)
+        if reply_result["success"]:
+            log.info(f"Respondido por @{reply_result['account']}: {reply_result['reply'][:60]}")
+        else:
+            log.warning(f"No se pudo responder: {reply_result.get('reason')}")
         deleted = await delete_comment(comment_id)
         await save_report({
             "comment_id": comment_id,
@@ -101,4 +119,4 @@ async def process(comment_id, text, author):
             "deleted": deleted,
             "timestamp": datetime.utcnow().isoformat()
         })
-        log.warning(f"Comentario {'eliminado' if deleted else 'reportado (no eliminado)'} — score {score}")
+        log.warning(f"Comentario {'eliminado' if deleted else 'reportado'} — score {score}")
